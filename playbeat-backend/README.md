@@ -1,5 +1,15 @@
 # Playbeat Admin API — Phase 1 FIX for "connect it"
 
+## Auth (live since version 6ca129dd)
+- `POST /api/auth/login` with `{username, password}` → `{ok:true, token, expiresIn}` (12h session token, HMAC-SHA256 signed).
+- All `/api/*` routes require `Authorization: Bearer <token>` except:
+  - `/api/health` — public, for uptime checks
+  - `/api/auth/login` — the login route itself
+  - `/api/payments/webhook` — called by payment providers (still needs signature verification)
+- Credentials + token secret are Worker secrets: `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `ADMIN_TOKEN_SECRET`.
+  Change them any time: `npx wrangler secret put ADMIN_PASSWORD` (new secret deploys instantly, sessions re-sign on next login).
+- `wrangler.toml` sets `workers_dev = false` — the API answers only on api.playbeat.digital.
+
 ## Why you got "connect it"
 The dashboard was calling GET /api/overview etc, but no server was running those routes.
 This backend creates ALL 7 endpoints the dashboard needs.
