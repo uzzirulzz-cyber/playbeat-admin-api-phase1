@@ -1,0 +1,15 @@
+{
+  "name": "playbeat-admin-api",
+  "version": "1.0.0",
+  "description": "Playbeat.digital Admin API - Phase 1 Real Only",
+  "type": "commonjs",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "cors": "^2.8.5"
+  }
+}

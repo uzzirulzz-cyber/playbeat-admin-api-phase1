@@ -1,0 +1,10 @@
+name = "playbeat-admin-api"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+# For custom domain api.playbeat.digital: add in Cloudflare Dashboard > Workers > Custom Domains
+# [vars]
+# GA4_PROPERTY_ID = ""
+# [r2_buckets]
+# [[r2_buckets]]
+# binding = "PLAYBEAT_R2"
+# bucket_name = "playbeat-data"
