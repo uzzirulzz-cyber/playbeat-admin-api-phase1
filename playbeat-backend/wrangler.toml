@@ -3,6 +3,16 @@ main = "worker.js"
 compatibility_date = "2026-12-01"
 workers_dev = false
 preview_urls = false
+
+# Live data sources
+[[d1_databases]]
+binding = "PLAYBEAT_DB"
+database_name = "playbeat-crm"
+database_id = "33086727-467b-44b5-a4e7-6da0e151daf6"
+
+[[kv_namespaces]]
+binding = "STOREFRONT_KV"
+id = "bcc870e4a4b24a08b7b110a1c86a7b3e"
 # For custom domain api.playbeat.digital: add in Cloudflare Dashboard > Workers > Custom Domains
 # [vars]
 # GA4_PROPERTY_ID = ""
