@@ -362,7 +362,7 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (request.method === 'OPTIONS') return new Response(null, { headers: corsHeaders(request) });
-    if (url.pathname === '/api/health') return json(request, { ok:true, service:'playbeat-admin-api-worker', endpoints:['/api/auth/login','/api/overview','/api/orders','/api/products','/api/users','/api/inquiries','/api/analytics/summary','/api/adsense/summary','/api/payments/webhook'] });
+    if (url.pathname === '/api/health') return json(request, { ok:true, service:'playbeat-admin-api-worker', endpoints:['/api/auth/login','/api/overview','/api/orders','/api/products','/api/users','/api/inquiries','/api/analytics/summary','/api/adsense/summary','/api/meta/summary','/api/payments/webhook'] });
     if (url.pathname === '/api/auth/login' && request.method === 'POST') return handleLogin(request, env);
     if (url.pathname === '/api/payments/webhook' && request.method === 'POST') return json(request, { received:true, note:'Add signature verification with Worker secrets before marking orders paid.' });
     if (url.pathname.startsWith('/api/')) {
@@ -461,6 +461,38 @@ export default {
 
       if (url.pathname === '/api/analytics/summary') {
         return json(request, await ga4Summary(env))
+      }
+
+      if (url.pathname === '/api/meta/summary') {
+        if (!env.META_GRAPH_TOKEN) {
+          return json(request, {
+            connected: false,
+            reason: 'No Meta token on the worker. Generate one with pages_show_list + pages_read_engagement + read_insights scopes (Graph API Explorer) — it is exchanged for a never-expiring page token on install.',
+            page: null, followers: null, insights: null,
+          })
+        }
+        const gh = { Authorization: `Bearer ${env.META_GRAPH_TOKEN}` }
+        const pageRes = await fetch('https://graph.facebook.com/v21.0/me/accounts?fields=id,name,followers_count,fan_count,access_token&limit=5', { headers: gh })
+        const pageJson = await pageRes.json()
+        if (pageJson.error) throw new Error('Meta API: ' + (pageJson.error.message || pageRes.status))
+        const page = (pageJson.data || [])[0]
+        if (!page) {
+          return json(request, { connected: false, reason: 'Token has no Facebook Pages. Re-generate it with the pages_show_list permission.', page: null, followers: null, insights: null })
+        }
+        const insights = {}
+        for (const [key, metric] of [['views', 'page_views_total'], ['engagements', 'page_post_engagements'], ['follows', 'page_follows']]) {
+          try {
+            const insRes = await fetch(`https://graph.facebook.com/v21.0/${page.id}/insights?metric=${metric}&period=total_over_range&date_preset=last_28d`, { headers: gh })
+            const insJson = await insRes.json()
+            if (!insJson.error && insJson.data && insJson.data[0]) insights[key] = insJson.data[0].values.reduce((s, v) => s + (v.value || 0), 0)
+          } catch { /* individual insight optional */ }
+        }
+        return json(request, {
+          connected: true,
+          page: { id: page.id, name: page.name },
+          followers: page.followers_count ?? page.fan_count ?? null,
+          insights: { ...insights, range: 'last 28 days' },
+        })
       }
 
       if (url.pathname === '/api/adsense/summary') {
