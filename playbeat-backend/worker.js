@@ -232,9 +232,33 @@ function sumBy(rows, field) {
   return rows.reduce((s, r) => s + (typeof r[field] === 'number' ? r[field] : 0), 0)
 }
 
-/* ---------------- GA4 (Data API via service account) ---------------- */
+/* ---------------- Google access tokens ----------------
+ * Preferred: OAuth refresh token (GOOGLE_OAUTH_* secrets, works for GA4 + AdSense).
+ * Fallback: service account JWT (GA4 only). */
 
-let ga4Cache = null // { token, exp }
+let googleTokenCache = null // { token, exp }
+let ga4TokenCache = null // { token, exp } — service-account path
+
+async function oauthAccessToken(env) {
+  if (googleTokenCache && googleTokenCache.exp - 60 > Math.floor(Date.now() / 1000)) return googleTokenCache.token
+  if (!env.GOOGLE_OAUTH_REFRESH_TOKEN || !env.GOOGLE_OAUTH_CLIENT_ID || !env.GOOGLE_OAUTH_CLIENT_SECRET) return null
+  const res = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      client_id: env.GOOGLE_OAUTH_CLIENT_ID,
+      client_secret: env.GOOGLE_OAUTH_CLIENT_SECRET,
+      refresh_token: env.GOOGLE_OAUTH_REFRESH_TOKEN,
+      grant_type: 'refresh_token',
+    }),
+  })
+  const tok = await res.json()
+  if (!tok.access_token) throw new Error('Google refresh-token exchange failed: ' + (tok.error_description || tok.error || 'unknown'))
+  googleTokenCache = { token: tok.access_token, exp: Math.floor(Date.now() / 1000) + (tok.expires_in || 3600) }
+  return tok.access_token
+}
+
+/* ---------------- GA4 (Data API) ---------------- */
 
 function pemToDer(pem) {
   const b64 = pem.replace(/-----[A-Z ]+-----/g, '').replace(/\s+/g, '')
@@ -277,14 +301,21 @@ async function ga4AccessToken(env) {
 
 async function ga4Summary(env) {
   const propertyId = (env.GA4_PROPERTY_ID || '').trim()
-  if (!env.GOOGLE_SERVICE_ACCOUNT_JSON || !propertyId) {
+  if (!propertyId) {
     return {
       connected: false,
-      reason: 'Set GOOGLE_SERVICE_ACCOUNT_JSON + GA4_PROPERTY_ID secrets on this worker, and grant the service-account email Viewer access to the GA4 property.',
+      reason: 'GA4 property not set yet (GA4_PROPERTY_ID). It is discovered automatically after the one-time Google OAuth consent.',
       users: null, sessions: null, pageviews: null, topPages: [],
     }
   }
-  const token = await ga4AccessToken(env)
+  const token = (await oauthAccessToken(env)) || (env.GOOGLE_SERVICE_ACCOUNT_JSON ? await ga4AccessToken(env) : null)
+  if (!token) {
+    return {
+      connected: false,
+      reason: 'No Google credentials on the worker: complete the one-time OAuth consent (sets GOOGLE_OAUTH_REFRESH_TOKEN) or provide GOOGLE_SERVICE_ACCOUNT_JSON.',
+      users: null, sessions: null, pageviews: null, topPages: [],
+    }
+  }
   const end = new Date().toISOString().slice(0, 10)
   const start = new Date(Date.now() - 28 * 864e5).toISOString().slice(0, 10)
   const run = async (body) => {
@@ -433,11 +464,47 @@ export default {
       }
 
       if (url.pathname === '/api/adsense/summary') {
+        const base = { publisherId: 'ca-pub-8299018145418498' }
+        let token = null
+        try {
+          token = await oauthAccessToken(env)
+        } catch (err) {
+          return json(request, { ...base, connected: false, reason: err instanceof Error ? err.message : String(err), estimatedEarnings: null, impressions: null, clicks: null, ctr: null })
+        }
+        if (!token) {
+          return json(request, {
+            ...base,
+            connected: false,
+            reason: 'One-time Google OAuth consent not completed yet (needs adsense.readonly scope). No numbers are invented until then.',
+            estimatedEarnings: null, impressions: null, clicks: null, ctr: null,
+          })
+        }
+        const accRes = await fetch('https://adsense.googleapis.com/v2/accounts', { headers: { Authorization: `Bearer ${token}` } })
+        const accJson = await accRes.json()
+        if (accJson.error) throw new Error('AdSense API: ' + (accJson.error.message || accRes.status))
+        const account = (accJson.accounts || [])[0]
+        if (!account) {
+          return json(request, { ...base, connected: false, reason: 'The signed-in Google account has no AdSense account linked. Sign in with the account that owns ca-pub-8299018145418498.', estimatedEarnings: null, impressions: null, clicks: null, ctr: null })
+        }
+        const repRes = await fetch(`https://adsense.googleapis.com/v2/${account.name}/reports?dateRange=LAST_28_DAYS&metrics=ESTIMATED_EARNINGS&metrics=PAGE_VIEWS&metrics=CLICKS&metrics=IMPRESSIONS`, { headers: { Authorization: `Bearer ${token}` } })
+        const repJson = await repRes.json()
+        if (repJson.error) throw new Error('AdSense report: ' + (repJson.error.message || repRes.status))
+        const row = (repJson.rows || [])[0]
+        const cell = (i) => (row && row.cells[i] ? Number(row.cells[i].value) : null)
+        const impressions = cell(3)
+        const clicks = cell(2)
         return json(request, {
-          connected: false,
-          publisherId: 'ca-pub-8299018145418498',
-          reason: 'AdSense Management API needs a one-time Google OAuth consent (refresh token). The storefront started this flow but it was never completed — finish the AdSense connect flow, then this endpoint reports real earnings. No numbers are invented until then.',
-          estimatedEarnings: null, impressions: null, clicks: null, ctr: null,
+          ...base,
+          connected: true,
+          account: account.name,
+          accountName: account.displayName || '',
+          currency: repJson.currencyCode || 'USD',
+          range: 'LAST_28_DAYS',
+          estimatedEarnings: cell(0),
+          pageviews: cell(1),
+          clicks,
+          impressions,
+          ctr: impressions && clicks !== null ? Math.round((clicks / impressions) * 10000) / 100 : null,
         })
       }
 
